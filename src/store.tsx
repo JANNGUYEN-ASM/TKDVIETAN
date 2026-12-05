@@ -26,6 +26,7 @@ import type {
   SessionDay,
   Student,
 } from './types'
+import { fetchClubState, readClubSyncKey, writeClubSyncKey } from './lib/clubSync'
 import { dayCodeFromIso } from './lib/format'
 import { assignCodesForNew, ensureStudentCodes } from './lib/studentCodes'
 
@@ -63,9 +64,14 @@ function normalizeState(raw: AppState): AppState {
   }
 }
 
+export type SyncGate = 'connecting' | 'ready' | 'need-key' | 'bad-key' | 'unset'
+
 type Store = {
   state: AppState
   syncLabel: string
+  syncGate: SyncGate
+  connectSyncKey: (key: string) => Promise<boolean>
+  clearSyncKey: () => void
   setRole: (role: Role) => void
   updateSettings: (patch: Partial<ClubSettings>) => void
   setDefaultFee: (amount: number) => void
@@ -114,35 +120,57 @@ function loadState(): AppState {
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AppState>(() => loadState())
   const [syncLabel, setSyncLabel] = useState('Đang kết nối…')
+  const [syncGate, setSyncGate] = useState<SyncGate>('connecting')
   const [hydrated, setHydrated] = useState(false)
+  const [syncEpoch, setSyncEpoch] = useState(0)
   const skipNextPush = useRef(true)
   const forceReplace = useRef(false)
+  const stateRef = useRef(state)
+  stateRef.current = state
 
   useEffect(() => {
     let cancelled = false
     ;(async () => {
+      setSyncGate('connecting')
+      setSyncLabel('Đang kết nối…')
       try {
         localStorage.removeItem('viet-an-sync-code')
       } catch {
-        /* an old shared code must not stay on this device */
+        /* legacy key */
       }
       try {
-        const res = await fetch('/api/state', { cache: 'no-store' })
+        const res = await fetchClubState()
         if (cancelled) return
+        if (res.status === 503) {
+          setSyncGate('unset')
+          setSyncLabel('Chưa cấu hình mã đồng bộ')
+          return
+        }
         if (res.status === 401) {
-          setSyncLabel('Chưa đăng nhập')
+          const body = (await res.json().catch(() => null)) as { error?: string } | null
+          if (body?.error === 'bad_sync_key') {
+            setSyncGate('bad-key')
+            setSyncLabel('Mã đồng bộ sai')
+          } else {
+            setSyncGate('need-key')
+            setSyncLabel('Cần mã đồng bộ CLB')
+          }
           return
         }
         if (res.status === 404) {
-          const put = await fetch('/api/state', {
+          const put = await fetchClubState({
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ state }),
+            body: JSON.stringify({ state: stateRef.current }),
           })
-          if (!cancelled) setSyncLabel(put.ok ? 'Đã lưu database' : 'Chưa lưu được database')
+          if (!cancelled) {
+            setSyncGate(put.ok ? 'ready' : 'need-key')
+            setSyncLabel(put.ok ? 'Đã lưu sổ CLB' : 'Chưa lưu được sổ CLB')
+          }
           return
         }
         if (!res.ok) {
+          setSyncGate(readClubSyncKey() ? 'ready' : 'need-key')
           setSyncLabel('Dữ liệu trên máy')
           return
         }
@@ -157,7 +185,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const phoneOnly = (current.students || []).some((student) => student?.id && !remoteIds.has(student.id))
           const localDelete = (current.removedStudentIds || []).some((id) => !remoteRemoved.has(id))
           if (phoneOnly || localDelete) {
-            void fetch('/api/state', {
+            void fetchClubState({
               method: 'PUT',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ state: merged }),
@@ -165,9 +193,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           return merged
         })
-        setSyncLabel('Đã đồng bộ database')
+        setSyncGate('ready')
+        setSyncLabel('Đã đồng bộ sổ CLB')
       } catch {
-        if (!cancelled) setSyncLabel('Dữ liệu trên máy')
+        if (!cancelled) {
+          setSyncGate(readClubSyncKey() ? 'ready' : 'need-key')
+          setSyncLabel('Dữ liệu trên máy')
+        }
       } finally {
         if (!cancelled) {
           skipNextPush.current = true
@@ -178,11 +210,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [syncEpoch])
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
-    if (!hydrated) return
+    if (!hydrated || syncGate !== 'ready') return
     if (skipNextPush.current) {
       skipNextPush.current = false
       return
@@ -191,13 +223,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const replace = forceReplace.current
       forceReplace.current = false
       try {
-        const res = await fetch('/api/state', {
+        const res = await fetchClubState({
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ state, replace }),
         })
         if (res.status === 401) {
-          setSyncLabel('Chưa đăng nhập')
+          const body = (await res.json().catch(() => null)) as { error?: string } | null
+          setSyncGate(body?.error === 'bad_sync_key' ? 'bad-key' : 'need-key')
+          setSyncLabel(body?.error === 'bad_sync_key' ? 'Mã đồng bộ sai' : 'Cần mã đồng bộ CLB')
           return
         }
         if (res.status === 409) {
@@ -222,7 +256,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         setSyncLabel(
           res.ok
-            ? `Đã lưu database · ${new Date().toLocaleTimeString('vi-VN')}`
+            ? `Đã lưu sổ CLB · ${new Date().toLocaleTimeString('vi-VN')}`
             : 'Lưu lỗi',
         )
       } catch {
@@ -230,7 +264,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     }, 700)
     return () => window.clearTimeout(t)
-  }, [state, hydrated])
+  }, [state, hydrated, syncGate])
+
+  const connectSyncKey = useCallback(async (key: string) => {
+    const next = key.trim()
+    if (!next) return false
+    writeClubSyncKey(next)
+    setHydrated(false)
+    skipNextPush.current = true
+    setSyncEpoch((n) => n + 1)
+    return true
+  }, [])
+
+  const clearSyncKey = useCallback(() => {
+    writeClubSyncKey('')
+    setSyncGate('need-key')
+    setSyncLabel('Cần mã đồng bộ CLB')
+  }, [])
 
   const setRole = useCallback((role: Role) => {
     setState((s) => ({ ...s, role }))
@@ -454,7 +504,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   async function writeWholeBook(next: AppState) {
     const normalized = keepClubState(normalizeState(next))
     try {
-      const res = await fetch('/api/state', {
+      const res = await fetchClubState({
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ state: normalized, replace: true }),
@@ -468,7 +518,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         skipNextPush.current = true
         localStorage.setItem(STORAGE_KEY, JSON.stringify(saved))
         setState(saved)
+        setSyncGate('ready')
         return true
+      }
+      if (res.status === 401) {
+        setSyncGate('need-key')
+        setSyncLabel('Cần mã đồng bộ CLB')
       }
     } catch {
       /* keep the new copy on this device and retry through the normal save */
@@ -495,6 +550,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     () => ({
       state,
       syncLabel,
+      syncGate,
+      connectSyncKey,
+      clearSyncKey,
       setRole,
       updateSettings,
       setDefaultFee,
@@ -517,6 +575,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [
       state,
       syncLabel,
+      syncGate,
+      connectSyncKey,
+      clearSyncKey,
       setRole,
       updateSettings,
       setDefaultFee,

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getIdentity } from '../../../cursor/identity'
-import { bookFor } from '../../../src/lib/bookAccess'
+import { bookFor, configuredClubSyncKey } from '../../../src/lib/bookAccess'
 import { createInitialState, DEFAULT_QUARTER_FEE, LEGACY_DEFAULT_FEE } from '../../../src/data/seed'
 import { canonicalBelt } from '../../../src/lib/belt'
 import { canonicalFee, migrateFeeAmount } from '../../../src/lib/fees'
@@ -78,17 +78,30 @@ function callerAddress(request: Request): string {
 
 async function openBook(request: Request) {
   const address = callerAddress(request)
+  const clubKey = request.headers.get('x-club-sync-key')
   const identity = await getIdentity(request)
-  if (!identity.verified || identity.kind !== 'person') {
-    if (tooMany(`anon:${address}`, 20, 60_000)) return json({ error: 'too_many' }, 429)
-    return json({ error: 'unauthorized' }, 401)
-  }
-  const book = bookFor(identity)
+  const person = identity.verified && identity.kind === 'person' ? identity : null
+  const book = bookFor(person, clubKey)
+
   if (!book) {
-    if (tooMany(`anon:${address}`, 20, 60_000)) return json({ error: 'too_many' }, 429)
-    return json({ error: 'unauthorized' }, 401)
+    if (tooMany(`anon:${address}`, 40, 60_000)) return json({ error: 'too_many' }, 429)
+    const expected = configuredClubSyncKey()
+    if (!expected) {
+      return json({ error: 'sync_key_unset', message: 'Chưa cấu hình mã đồng bộ CLB' }, 503)
+    }
+    if (clubKey) {
+      return json({ error: 'bad_sync_key', message: 'Mã đồng bộ không đúng' }, 401)
+    }
+    return json({ error: 'unauthorized', message: 'Cần mã đồng bộ CLB' }, 401)
   }
-  if (tooMany(`user:${identity.sub}`, 180, 60_000)) return json({ error: 'too_many' }, 429)
+
+  const rateKey =
+    book.via === 'club-key'
+      ? `club:${address}`
+      : person
+        ? `user:${person.sub}`
+        : `club:${address}`
+  if (tooMany(rateKey, 180, 60_000)) return json({ error: 'too_many' }, 429)
   return book
 }
 
