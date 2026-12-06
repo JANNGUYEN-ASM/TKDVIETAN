@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { BeltBadge } from '../components/BeltBadge'
 import { BrandHeader } from '../components/BrandHeader'
 import { applyRosterQuery, emptyRosterQuery, RosterFilters, type RosterQuery } from '../components/RosterFilters'
+import { SyncSetup } from '../components/SyncSetup'
 import { isWhiteBelt } from '../lib/belt'
 import { downloadStudentsExcel, downloadWhiteBeltExcel } from '../lib/exportExcel'
 import { incompleteStudent, initials } from '../lib/format'
@@ -21,6 +22,7 @@ export function StudentsPage() {
     <>
       <BrandHeader subtitle="Danh sách võ sinh" />
       <div className="main-scroll stack">
+        <SyncSetup />
         <div className="actions">
           <Link to="/vo-sinh/moi" className="btn btn-primary">
             + Thêm võ sinh

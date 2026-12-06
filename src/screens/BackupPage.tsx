@@ -1,12 +1,13 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { BrandHeader } from '../components/BrandHeader'
+import { SyncSetup } from '../components/SyncSetup'
 import { downloadBackup, parseBackup } from '../lib/backup'
 import { downloadStudentsExcel } from '../lib/exportExcel'
 import { useStore } from '../store'
 
 export function BackupPage() {
-  const { state, replaceAllState, clearAllData } = useStore()
+  const { state, syncLabel, replaceAllState, clearAllData } = useStore()
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
 
@@ -73,6 +74,19 @@ export function BackupPage() {
         <Link to="/bao-cao" className="muted">
           ← Báo cáo
         </Link>
+
+        <SyncSetup />
+
+        <div className="card stack">
+          <h3 style={{ margin: 0 }}>Đồng bộ đám mây</h3>
+          <p className="muted" style={{ margin: 0 }}>
+            Một mã CLB cho mọi máy. Sửa võ sinh trên điện thoại → máy tính mở lại app sẽ thấy
+            (và ngược lại). Không cần gửi file mỗi lần.
+          </p>
+          <p className="muted" style={{ margin: 0 }}>
+            Hiện tại: {syncLabel}
+          </p>
+        </div>
 
         <div className="card stack">
           <h3 style={{ margin: 0 }}>Xóa hết</h3>

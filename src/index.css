@@ -269,6 +269,19 @@ button {
   gap: 12px;
 }
 
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.field input {
+  font-weight: 500;
+}
+
 .row {
   display: flex;
   align-items: center;
